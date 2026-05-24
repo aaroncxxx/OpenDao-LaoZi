@@ -19,7 +19,20 @@
 | LLM | `gpt-4o` | `Qwen2.5-72B-Instruct` |
 | 需要 API Key | ✅ `OPENAI_API_KEY` | ❌ 无需 |
 
-## 安装
+## 一键配置（推荐）
+
+```bash
+python3 setup.py
+```
+
+交互式引导，自动完成：
+- 选择方案（OpenAI 版 / 免费版）
+- 配置 API Key
+- 安装依赖
+- 检查知识库
+- 生成启动脚本
+
+## 手动安装
 
 ```bash
 pip install -r requirements.txt
@@ -28,6 +41,11 @@ pip install -r requirements.txt
 ## 启动
 
 ```bash
+# 使用启动脚本（setup.py 自动生成）
+bash start_free.sh      # 免费版
+bash start_openai.sh    # OpenAI 版
+
+# 或手动启动
 # OpenAI 版（效果更好）
 export OPENAI_API_KEY="sk-xxx"
 python3 scripts/laozi_agent.py
@@ -63,6 +81,13 @@ python3 app.py
 - 强制引用原文再解释
 - 超出范围回答"吾不知也"
 - 严禁编造无上下文支持的内容
+
+## 文档
+
+- 📖 [详细说明书](docs/USER_MANUAL.md) — 完整使用指南
+- 🔧 [故障排查](docs/TROUBLESHOOTING.md) — 常见问题解决
+- 📋 [API 文档](laozi-agent/docs/API.md) — 编程接口
+- 📝 [版本日志](CHANGELOG.md) — 更新记录
 
 ## 注意事项
 

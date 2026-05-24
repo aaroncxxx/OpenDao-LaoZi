@@ -8,6 +8,7 @@ LLM: Qwen/Qwen2.5-72B-Instruct (HuggingFace 免费推理 API)
 
 import os
 import re
+import time
 import gradio as gr
 from pathlib import Path
 
@@ -21,6 +22,9 @@ from langchain.memory import ConversationBufferMemory
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_community.document_loaders import DirectoryLoader, TextLoader
 
+# 日志
+from laozi_agent.logger import setup_logging, get_logger, log_query, log_error, log_startup
+
 # ──────────────────────────────────────────────
 # 配置（全免费，无需 API Key）
 # ──────────────────────────────────────────────
@@ -32,7 +36,37 @@ FETCH_K = int(os.getenv("LAOZI_FETCH_K", "20"))
 PERSIST_DIR = os.getenv("LAOZI_PERSIST_DIR", "./laozi_knowledge_base")
 COLLECTION_NAME = os.getenv("LAOZI_COLLECTION", "laozi_collection")
 SOURCE_DIR = os.getenv("LAOZI_SOURCE_DIR", "./laozi-agent/laozi_source_docs")
-HF_TOKEN = os.getenv("HF_TOKEN", "")  # 可选，有 token 速率更高
+HF_TOKEN = os.getenv("HF_TOKEN", "")
+SERVER_PORT = int(os.getenv("LAOZI_SERVER_PORT", "7860"))
+
+# ──────────────────────────────────────────────
+# 初始化日志
+# ──────────────────────────────────────────────
+setup_logging(log_dir="logs")
+logger = get_logger("app")
+
+# ──────────────────────────────────────────────
+# 加载 .env 配置（如果存在）
+# ──────────────────────────────────────────────
+def load_dotenv():
+    """加载 .env 文件到环境变量。"""
+    env_file = Path(".env")
+    if not env_file.exists():
+        return
+    logger.debug(f"加载配置文件: {env_file}")
+    with open(env_file, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" in line:
+                key, _, value = line.partition("=")
+                key = key.strip()
+                value = value.strip()
+                if key and key not in os.environ:
+                    os.environ[key] = value
+
+load_dotenv()
 
 # ──────────────────────────────────────────────
 # 构建向量库（首次启动）
@@ -40,15 +74,18 @@ HF_TOKEN = os.getenv("HF_TOKEN", "")  # 可选，有 token 速率更高
 def build_knowledge_base():
     """从源文档构建向量库。"""
     if os.path.exists(PERSIST_DIR) and os.listdir(PERSIST_DIR):
-        print("向量库已存在，跳过构建。")
+        logger.info("向量库已存在，跳过构建")
         return
 
     source_path = Path(SOURCE_DIR)
     if not source_path.exists():
+        logger.warning(f"源文档目录不存在: {SOURCE_DIR}")
         print(f"⚠️ 源文档目录不存在: {SOURCE_DIR}")
         return
 
+    logger.info("开始构建向量库（首次启动，需要几分钟）...")
     print("正在构建向量库（首次启动，需要几分钟）...")
+
     loader = DirectoryLoader(
         SOURCE_DIR,
         glob="**/*.txt",
@@ -56,6 +93,7 @@ def build_knowledge_base():
         loader_kwargs={"encoding": "utf-8"},
     )
     raw_docs = loader.load()
+    logger.info(f"加载 {len(raw_docs)} 个文件")
     print(f"  加载 {len(raw_docs)} 个文件")
 
     # 注入元数据
@@ -88,6 +126,7 @@ def build_knowledge_base():
         separators=["\n\n", "\n", "。", "；", "，", " ", ""],
     )
     chunks = splitter.split_documents(raw_docs)
+    logger.info(f"生成 {len(chunks)} 个文本块")
     print(f"  生成 {len(chunks)} 个文本块")
 
     embeddings = HuggingFaceEmbeddings(
@@ -101,18 +140,23 @@ def build_knowledge_base():
         persist_directory=PERSIST_DIR,
         collection_name=COLLECTION_NAME,
     )
+    logger.info("向量库构建完成")
     print("  向量库构建完成！")
 
 
 # ──────────────────────────────────────────────
 # 初始化
 # ──────────────────────────────────────────────
+logger.info("=" * 50)
+logger.info("老子智能体启动中（HuggingFace 免费版）...")
+logger.info("=" * 50)
 print("=" * 50)
 print("老子智能体启动中（HuggingFace 免费版）...")
 print("=" * 50)
 
 build_knowledge_base()
 
+logger.info(f"加载 Embedding 模型: {EMBEDDING_MODEL}")
 print("加载 Embedding 模型...")
 embeddings = HuggingFaceEmbeddings(
     model_name=EMBEDDING_MODEL,
@@ -120,6 +164,7 @@ embeddings = HuggingFaceEmbeddings(
     encode_kwargs={"normalize_embeddings": True},
 )
 
+logger.info("连接向量数据库")
 print("连接向量数据库...")
 vector_db = Chroma(
     persist_directory=PERSIST_DIR,
@@ -133,6 +178,7 @@ retriever = vector_db.as_retriever(
 )
 
 # LLM（HuggingFace 免费推理 API）
+logger.info(f"加载 LLM: {LLM_MODEL}")
 print(f"加载 LLM: {LLM_MODEL}...")
 llm_kwargs = {"temperature": TEMPERATURE, "max_new_tokens": 1024}
 if HF_TOKEN:
@@ -190,6 +236,14 @@ laozi_qa_chain = RetrievalQA.from_chain_type(
     return_source_documents=True,
 )
 
+log_startup(logger, "免费版", {
+    "model": LLM_MODEL,
+    "temperature": TEMPERATURE,
+    "persist_dir": PERSIST_DIR,
+    "embedding": EMBEDDING_MODEL,
+})
+
+logger.info("老子智能体就绪")
 print("✅ 老子智能体就绪！")
 print("=" * 50)
 
@@ -199,6 +253,9 @@ print("=" * 50)
 # ──────────────────────────────────────────────
 def laozi_chat(message, history):
     """老子问答。"""
+    start_time = time.time()
+    logger.debug(f"收到问题: {message}")
+
     try:
         result = laozi_qa_chain({"query": message})
         answer = result["result"]
@@ -220,16 +277,23 @@ def laozi_chat(message, history):
             unique = list(dict.fromkeys(sources))[:3]
             answer += "\n\n📚 引用：" + " | ".join(unique)
 
+        duration_ms = (time.time() - start_time) * 1000
+        log_query(logger, message, answer, sources, duration_ms)
+
         return answer
     except Exception as e:
-        return f"出错了：{str(e)}"
+        log_error(logger, e, context="laozi_chat")
+        return f"出错了：{str(e)}\n\n请检查网络连接和模型配置，或查看 docs/TROUBLESHOOTING.md"
 
 
 def compare_versions(chapter_num):
     """对比不同版本。"""
+    logger.debug(f"版本对比: 第{chapter_num}章")
+
     try:
         chapter_num = int(chapter_num)
     except (ValueError, TypeError):
+        logger.warning(f"无效章节号: {chapter_num}")
         return "请输入有效的章节号（1-81）"
     if chapter_num < 1 or chapter_num > 81:
         return "章节号需在 1-81 之间"
@@ -248,14 +312,20 @@ def compare_versions(chapter_num):
         else:
             result += f"### 📜 {ver}\n\n（未找到）\n\n---\n\n"
 
+    logger.info(f"版本对比完成: 第{chapter_num}章")
     return result
 
 
 def get_topic_content(topic):
     """获取主题内容。"""
+    logger.debug(f"主题查询: {topic}")
+
     docs = vector_db.similarity_search(topic, filter={"type": "研究"}, k=3)
     if docs:
+        logger.info(f"主题查询成功: {topic} ({len(docs)} 条结果)")
         return "\n\n".join([doc.page_content for doc in docs])
+
+    logger.info(f"主题查询无结果: {topic}")
     return f"未找到与「{topic}」相关的内容。"
 
 
@@ -333,6 +403,43 @@ with gr.Blocks(theme=THEME, css=CSS, title="老子智能体") as demo:
                 fn=get_topic_content, inputs=topic_radio, outputs=topic_output,
             )
 
+        # Tab 4: 系统状态
+        with gr.Tab("⚙️ 系统状态"):
+            gr.Markdown("### 系统信息")
+            status_info = f"""
+| 项目 | 值 |
+|---|---|
+| 方案 | 免费版（HuggingFace） |
+| LLM 模型 | `{LLM_MODEL}` |
+| Embedding 模型 | `{EMBEDDING_MODEL}` |
+| 温度 | {TEMPERATURE} |
+| 检索数量 | {RETRIEVAL_K} |
+| 知识库目录 | `{PERSIST_DIR}` |
+| 日志目录 | `logs/` |
+| 日志级别 | `{os.getenv("LAOZI_LOG_LEVEL", "INFO")}` |
+| 端口 | {SERVER_PORT} |
+"""
+            gr.Markdown(status_info)
+
+            gr.Markdown("### 最近日志")
+            log_display = gr.Textbox(
+                lines=15,
+                label="",
+                interactive=False,
+                value="（启动后自动加载）",
+            )
+
+            def get_recent_logs():
+                log_file = Path("logs/laozi.log")
+                if not log_file.exists():
+                    return "日志文件不存在"
+                with open(log_file, "r", encoding="utf-8") as f:
+                    lines = f.readlines()
+                return "".join(lines[-30:])
+
+            refresh_btn = gr.Button("🔄 刷新日志", variant="secondary")
+            refresh_btn.click(fn=get_recent_logs, outputs=log_display)
+
     gr.Markdown("""
     ---
     <center>
@@ -345,4 +452,4 @@ with gr.Blocks(theme=THEME, css=CSS, title="老子智能体") as demo:
     """)
 
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0", server_port=7860)
+    demo.launch(server_name="0.0.0.0", server_port=SERVER_PORT)

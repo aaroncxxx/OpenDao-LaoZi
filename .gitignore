@@ -1,0 +1,20 @@
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# 环境
+.env
+.env.bak
+venv/
+
+# 日志
+logs/
+
+# 向量库
+laozi_knowledge_base/
+
+# 启动脚本（setup.py 自动生成）
+start_free.sh
+start_openai.sh
