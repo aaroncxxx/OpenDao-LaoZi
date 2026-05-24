@@ -15,18 +15,18 @@ description: >
 ## 前置依赖
 
 ```bash
-pip install langchain langchain-openai langchain-community chromadb openai tiktoken
+pip install -r requirements.txt
 ```
 
-需要设置环境变量 `OPENAI_API_KEY`。
+无需 API Key。Embedding 使用 BAAI/bge-base-zh-v1.5（本地加载），LLM 使用 Qwen2.5-72B（HuggingFace 免费推理 API）。
 
 ## 快速启动
 
 ```bash
-# 1. 构建知识库（首次运行，需要准备文档）
-python3 scripts/setup_knowledge_base.py
+# Web 界面（推荐）
+python3 app.py
 
-# 2. 启动交互式问答
+# 或命令行交互
 python3 scripts/laozi_agent.py
 ```
 
@@ -82,9 +82,9 @@ content = get_topic_content("道论")
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `EMBEDDING_MODEL` | `text-embedding-3-large` | 向量模型 |
-| `LLM_MODEL` | `gpt-4o` | 生成模型 |
-| `TEMPERATURE` | `0.1` | 温度（越低越严谨） |
+| `EMBEDDING_MODEL` | `BAAI/bge-base-zh-v1.5` | 向量模型（中文优化，免费） |
+| `LLM_MODEL` | `Qwen/Qwen2.5-72B-Instruct` | 生成模型（免费推理） |
+| `TEMPERATURE` | `0.3` | 温度（越低越严谨） |
 | `RETRIEVAL_K` | 5 | 返回文档数 |
 | `FETCH_K` | 20 | MMR 候选池大小 |
 | `PERSIST_DIR` | `./laozi_knowledge_base` | 向量库目录 |
