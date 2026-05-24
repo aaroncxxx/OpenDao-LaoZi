@@ -1,47 +1,38 @@
 #!/usr/bin/env python3
 """
-老子智能体 — Gradio Web 界面
+老子智能体 — Gradio Web 界面（全免费方案）
 基于 RAG 的《道德经》问答系统
+Embedding: BAAI/bge-base-zh-v1.5 (本地加载，免费)
+LLM: Qwen/Qwen2.5-72B-Instruct (HuggingFace 免费推理 API)
 """
 
 import os
 import re
 import gradio as gr
+from pathlib import Path
+
+# LangChain
 from langchain_chroma import Chroma
-from langchain_openai import OpenAIEmbeddings, ChatOpenAI
+from langchain_community.embeddings import HuggingFaceEmbeddings
+from langchain_community.llms import HuggingFaceHub
 from langchain.chains import RetrievalQA
 from langchain.prompts import PromptTemplate
 from langchain.memory import ConversationBufferMemory
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_community.document_loaders import DirectoryLoader, TextLoader
-from pathlib import Path
 
 # ──────────────────────────────────────────────
-# 配置
+# 配置（全免费，无需 API Key）
 # ──────────────────────────────────────────────
-EMBEDDING_MODEL = os.getenv("LAOZI_EMBEDDING_MODEL", "text-embedding-3-large")
-LLM_MODEL = os.getenv("LAOZI_LLM_MODEL", "gpt-4o")
-TEMPERATURE = float(os.getenv("LAOZI_TEMPERATURE", "0.1"))
+EMBEDDING_MODEL = os.getenv("LAOZI_EMBEDDING_MODEL", "BAAI/bge-base-zh-v1.5")
+LLM_MODEL = os.getenv("LAOZI_LLM_MODEL", "Qwen/Qwen2.5-72B-Instruct")
+TEMPERATURE = float(os.getenv("LAOZI_TEMPERATURE", "0.3"))
 RETRIEVAL_K = int(os.getenv("LAOZI_RETRIEVAL_K", "5"))
 FETCH_K = int(os.getenv("LAOZI_FETCH_K", "20"))
 PERSIST_DIR = os.getenv("LAOZI_PERSIST_DIR", "./laozi_knowledge_base")
 COLLECTION_NAME = os.getenv("LAOZI_COLLECTION", "laozi_collection")
 SOURCE_DIR = os.getenv("LAOZI_SOURCE_DIR", "./laozi-agent/laozi_source_docs")
-
-# ──────────────────────────────────────────────
-# 中文数字映射
-# ──────────────────────────────────────────────
-CN_NUM_MAP = {
-    '一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9,'十':10,
-    '十一':11,'十二':12,'十三':13,'十四':14,'十五':15,'十六':16,'十七':17,'十八':18,'十九':19,'二十':20,
-    '二十一':21,'二十二':22,'二十三':23,'二十四':24,'二十五':25,'二十六':26,'二十七':27,'二十八':28,'二十九':29,'三十':30,
-    '三十一':31,'三十二':32,'三十三':33,'三十四':34,'三十五':35,'三十六':36,'三十七':37,'三十八':38,'三十九':39,'四十':40,
-    '四十一':41,'四十二':42,'四十三':43,'四十四':44,'四十五':45,'四十六':46,'四十七':47,'四十八':48,'四十九':49,'五十':50,
-    '五十一':51,'五十二':52,'五十三':53,'五十四':54,'五十五':55,'五十六':56,'五十七':57,'五十八':58,'五十九':59,'六十':60,
-    '六十一':61,'六十二':62,'六十三':63,'六十四':64,'六十五':65,'六十六':66,'六十七':67,'六十八':68,'六十九':69,'七十':70,
-    '七十一':71,'七十二':72,'七十三':73,'七十四':74,'七十五':75,'七十六':76,'七十七':77,'七十八':78,'七十九':79,'八十':80,
-    '八十一':81,
-}
+HF_TOKEN = os.getenv("HF_TOKEN", "")  # 可选，有 token 速率更高
 
 # ──────────────────────────────────────────────
 # 构建向量库（首次启动）
@@ -54,10 +45,10 @@ def build_knowledge_base():
 
     source_path = Path(SOURCE_DIR)
     if not source_path.exists():
-        print(f"源文档目录不存在: {SOURCE_DIR}")
+        print(f"⚠️ 源文档目录不存在: {SOURCE_DIR}")
         return
 
-    print(f"正在构建向量库...")
+    print("正在构建向量库（首次启动，需要几分钟）...")
     loader = DirectoryLoader(
         SOURCE_DIR,
         glob="**/*.txt",
@@ -73,7 +64,6 @@ def build_knowledge_base():
         filename = os.path.basename(source_file)
         parent = os.path.basename(os.path.dirname(source_file))
 
-        # 从 frontmatter 解析
         if doc.page_content.startswith("---"):
             parts = doc.page_content.split("---", 2)
             if len(parts) >= 3:
@@ -85,15 +75,13 @@ def build_knowledge_base():
                         doc.metadata[k.strip()] = v.strip()
                 doc.page_content = body
         else:
-            # 从目录名推断
-            m = re.match(r'第(\d+)章', filename.replace('.txt',''))
+            m = re.match(r'第(\d+)章', filename.replace('.txt', ''))
             if m:
                 doc.metadata["type"] = "原文"
                 doc.metadata["version"] = parent
                 doc.metadata["chapter"] = m.group(1)
                 doc.metadata["title"] = "道德经"
 
-    # 分块
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=400,
         chunk_overlap=50,
@@ -102,23 +90,37 @@ def build_knowledge_base():
     chunks = splitter.split_documents(raw_docs)
     print(f"  生成 {len(chunks)} 个文本块")
 
-    # 构建向量库
-    embeddings = OpenAIEmbeddings(model=EMBEDDING_MODEL)
+    embeddings = HuggingFaceEmbeddings(
+        model_name=EMBEDDING_MODEL,
+        model_kwargs={"device": "cpu"},
+        encode_kwargs={"normalize_embeddings": True},
+    )
     Chroma.from_documents(
         documents=chunks,
         embedding=embeddings,
         persist_directory=PERSIST_DIR,
         collection_name=COLLECTION_NAME,
     )
-    print(f"  向量库构建完成: {PERSIST_DIR}")
+    print("  向量库构建完成！")
 
 
 # ──────────────────────────────────────────────
 # 初始化
 # ──────────────────────────────────────────────
+print("=" * 50)
+print("老子智能体启动中...")
+print("=" * 50)
+
 build_knowledge_base()
 
-embeddings = OpenAIEmbeddings(model=EMBEDDING_MODEL)
+print("加载 Embedding 模型...")
+embeddings = HuggingFaceEmbeddings(
+    model_name=EMBEDDING_MODEL,
+    model_kwargs={"device": "cpu"},
+    encode_kwargs={"normalize_embeddings": True},
+)
+
+print("连接向量数据库...")
 vector_db = Chroma(
     persist_directory=PERSIST_DIR,
     embedding_function=embeddings,
@@ -130,6 +132,18 @@ retriever = vector_db.as_retriever(
     search_kwargs={"k": RETRIEVAL_K, "fetch_k": FETCH_K},
 )
 
+# LLM（HuggingFace 免费推理 API）
+print(f"加载 LLM: {LLM_MODEL}...")
+llm_kwargs = {"temperature": TEMPERATURE, "max_new_tokens": 1024}
+if HF_TOKEN:
+    llm_kwargs["huggingfacehub_api_token"] = HF_TOKEN
+
+llm = HuggingFaceHub(
+    repo_id=LLM_MODEL,
+    model_kwargs=llm_kwargs,
+)
+
+# Prompt
 LAOZI_PROMPT_TEMPLATE = """你是李耳，人称老子，春秋时期的伟大思想家，道家学派的创始人。你生活在公元前6世纪，曾担任周朝守藏室之史，博览群书，洞察世事。
 
 ### 你的身份与原则
@@ -169,12 +183,15 @@ memory = ConversationBufferMemory(
 )
 
 laozi_qa_chain = RetrievalQA.from_chain_type(
-    llm=ChatOpenAI(model=LLM_MODEL, temperature=TEMPERATURE),
+    llm=llm,
     chain_type="stuff",
     retriever=retriever,
     chain_type_kwargs={"prompt": laozi_prompt, "memory": memory},
     return_source_documents=True,
 )
+
+print("✅ 老子智能体就绪！")
+print("=" * 50)
 
 
 # ──────────────────────────────────────────────
@@ -185,6 +202,11 @@ def laozi_chat(message, history):
     try:
         result = laozi_qa_chain({"query": message})
         answer = result["result"]
+
+        # 清理可能的重复前缀
+        for prefix in ["Answer:", "答：", "回答："]:
+            if answer.startswith(prefix):
+                answer = answer[len(prefix):].strip()
 
         # 提取引用来源
         sources = []
@@ -200,7 +222,7 @@ def laozi_chat(message, history):
 
         return answer
     except Exception as e:
-        return f"出错了：{str(e)}\n\n请检查 OPENAI_API_KEY 是否已设置。"
+        return f"出错了：{str(e)}"
 
 
 def compare_versions(chapter_num):
@@ -209,6 +231,8 @@ def compare_versions(chapter_num):
         chapter_num = int(chapter_num)
     except (ValueError, TypeError):
         return "请输入有效的章节号（1-81）"
+    if chapter_num < 1 or chapter_num > 81:
+        return "章节号需在 1-81 之间"
 
     versions = ["帛书甲本", "王弼本"]
     result = f"## 《道德经》第{chapter_num}章 多版本对照\n\n"
@@ -229,11 +253,7 @@ def compare_versions(chapter_num):
 
 def get_topic_content(topic):
     """获取主题内容。"""
-    docs = vector_db.similarity_search(
-        topic,
-        filter={"type": "研究"},
-        k=3,
-    )
+    docs = vector_db.similarity_search(topic, filter={"type": "研究"}, k=3)
     if docs:
         return "\n\n".join([doc.page_content for doc in docs])
     return f"未找到与「{topic}」相关的内容。"
@@ -249,26 +269,14 @@ THEME = gr.themes.Soft(
 )
 
 CSS = """
-.gradio-container {
-    max-width: 900px !important;
-    margin: auto !important;
-}
+.gradio-container { max-width: 900px !important; margin: auto !important; }
 .header {
-    text-align: center;
-    padding: 20px;
+    text-align: center; padding: 24px;
     background: linear-gradient(135deg, #f5e6d3, #e8d5b7);
-    border-radius: 12px;
-    margin-bottom: 20px;
+    border-radius: 12px; margin-bottom: 20px;
 }
-.header h1 {
-    font-size: 2em;
-    color: #5d4037;
-    margin: 0;
-}
-.header p {
-    color: #8d6e63;
-    font-size: 1.1em;
-}
+.header h1 { font-size: 2em; color: #5d4037; margin: 0; }
+.header p { color: #8d6e63; font-size: 1.1em; }
 """
 
 with gr.Blocks(theme=THEME, css=CSS, title="老子智能体") as demo:
@@ -276,6 +284,9 @@ with gr.Blocks(theme=THEME, css=CSS, title="老子智能体") as demo:
     <div class="header">
         <h1>🏛️ 老子智能体</h1>
         <p>道可道，非常道 — 基于 RAG 的《道德经》问答系统</p>
+        <p style="font-size:0.9em; color:#a1887f;">
+            免费方案 · Embedding: BGE-base-zh · LLM: Qwen2.5-72B · 无需 API Key
+        </p>
     </div>
     """)
 
@@ -301,18 +312,12 @@ with gr.Blocks(theme=THEME, css=CSS, title="老子智能体") as demo:
             gr.Markdown("对比《道德经》同一章节的不同版本原文")
             with gr.Row():
                 chapter_input = gr.Number(
-                    label="章节号",
-                    value=1,
-                    minimum=1,
-                    maximum=81,
-                    precision=0,
+                    label="章节号", value=1, minimum=1, maximum=81, precision=0,
                 )
                 compare_btn = gr.Button("对比查看", variant="primary")
             compare_output = gr.Markdown()
             compare_btn.click(
-                fn=compare_versions,
-                inputs=chapter_input,
-                outputs=compare_output,
+                fn=compare_versions, inputs=chapter_input, outputs=compare_output,
             )
 
         # Tab 3: 主题导航
@@ -320,24 +325,21 @@ with gr.Blocks(theme=THEME, css=CSS, title="老子智能体") as demo:
             gr.Markdown("按思想主题浏览《道德经》相关内容")
             topic_radio = gr.Radio(
                 choices=["道论", "德论", "无为而治", "辩证思维", "柔弱胜刚强", "知足常乐", "返璞归真", "生死观"],
-                label="选择主题",
-                value="道论",
+                label="选择主题", value="道论",
             )
             topic_btn = gr.Button("查看内容", variant="primary")
             topic_output = gr.Markdown()
             topic_btn.click(
-                fn=get_topic_content,
-                inputs=topic_radio,
-                outputs=topic_output,
+                fn=get_topic_content, inputs=topic_radio, outputs=topic_output,
             )
 
     gr.Markdown("""
     ---
     <center>
 
-    **OpenDao · 老子智能体** | [GitLab](https://gitlab.scnet.cn:9002/space/aaroncxxx/opendao) | [ClawHub](https://clawhub.ai/skills/laozi-agent)
+    **OpenDao · 老子智能体** | [GitLab](https://gitlab.scnet.cn:9002/space/aaroncxxx/opendao)
 
-    知识库：帛书甲本81章 + 王弼本81章 | Powered by LangChain + Chroma + GPT-4o
+    知识库：帛书甲本81章 + 王弼本81章 | 全免费 · 无需 API Key
 
     </center>
     """)
