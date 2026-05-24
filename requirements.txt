@@ -1,0 +1,22 @@
+# 老子智能体 — 依赖清单
+#
+# 两个入口共用此文件，按需安装：
+#   - OpenAI 版 (scripts/laozi_agent.py):  需要 langchain-openai
+#   - 免费版 (app.py):                     需要 sentence-transformers + huggingface_hub + gradio
+#
+# 一键安装全部：
+#   pip install -r requirements.txt
+
+# ── 通用依赖 ──
+langchain>=1.3.0
+langchain-community>=0.4.0
+langchain-chroma>=0.2.0
+chromadb>=1.5.0
+
+# ── OpenAI 版专用（scripts/laozi_agent.py）──
+langchain-openai>=0.3.0
+
+# ── 免费版专用（app.py）──
+sentence-transformers>=3.0.0
+huggingface_hub>=0.28.0
+gradio>=5.0.0
